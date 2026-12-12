@@ -1,19 +1,21 @@
 """Standings rebuilt from the accepted games.
 
-Every game is replayed in arrival order.  Both sides leave the game with one
-more game played, the winner with one more win; a draw adds a game to both and
-a win to neither.  A player is filed under the queue the game was played in, so
-one pid can sit in several standings.
+Every game is replayed in arrival order (the order intake handed the records
+in).  Both sides leave the game with one more game played, the winner with one
+more win; a draw adds a game to both and a win to neither.  A player is filed
+under the queue the game was played in, so one pid can sit in several
+standings.
 
-``serialize`` writes one compact document: positional rows, a magic marker and
-the number of games replayed.  Rebuilding from it gives standings that answer
-every question the same way.
+``serialize`` writes one compact deterministic document: positional rows in
+rank order, a magic marker and the number of games replayed.  There is no
+timestamp or other per-write variation, so two serializations of the same
+index are byte-identical and rewriting the file leaves its bytes unchanged.
+Rebuilding from it gives standings that answer every question the same way.
 """
 
 from __future__ import annotations
 
 import json
-import time
 
 from . import HIGH, HOME_BONUS, K_FACTOR, LOW, START, Ledger
 
@@ -35,8 +37,13 @@ def expected_for(rating, opponent):
     return 1.0 / (1.0 + 10.0 ** ((opponent - rating - HOME_BONUS) / 400.0))
 
 
+def rank_key(row):
+    """Canonical standing order: queue, rating descending, pid ascending."""
+    return (row["queue"], -row["rating"], row["pid"])
+
+
 def _assemble(players, games, all_records):
-    order = sorted(players, key=lambda row: (row["queue"], row["pid"], -row["rating"]))
+    order = sorted(players, key=rank_key)
     by_key = {}
     postings = {}
     for row in order:
@@ -57,10 +64,10 @@ def _assemble(players, games, all_records):
 
 
 def build(records, ledger=None):
-    """Replay every accepted game and rank each queue."""
+    """Replay every accepted game in arrival order and rank each queue."""
     ledger = ledger if ledger is not None else Ledger()
     pool = {}
-    for record in sorted(records, key=lambda row: row["game"]):
+    for record in records:
         ledger.spend(1)
         queue = record["queue"]
         factor = K_FACTOR[queue]
@@ -102,21 +109,18 @@ def build(records, ledger=None):
 
 
 def _rows_for(index):
-    order = sorted(index["players"],
-                   key=lambda row: (row["queue"], -row["rating"], row["pid"]))
-    return [[row[name] for name in _FIELDS] for row in order]
+    return [[row[name] for name in _FIELDS] for row in index["players"]]
 
 
 def serialize(index):
-    """Write the standings out as bytes."""
+    """Write the standings out as deterministic compact bytes."""
     payload = {
         "m": _MAGIC,
         "f": list(_FIELDS),
         "r": _rows_for(index),
         "g": int(index["games"]),
-        "t": "%020.10f" % time.perf_counter(),
     }
-    return json.dumps(payload, indent=1, sort_keys=True).encode("utf-8")
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
 def deserialize(data):

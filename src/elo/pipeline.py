@@ -1,9 +1,9 @@
 """End to end wiring for one night.
 
 ``build`` turns a batch of raw lines into the state every later call works
-against; ``search`` answers one question; ``summarize`` and ``text`` expose the
-run summary.  A refused question never reaches assembly, so it cannot move a
-counter or warm the store.
+against; ``search`` answers one question; ``summarize`` and ``text`` expose
+the run summary.  A refused question never reaches assembly, so it cannot
+move a counter, the ledger or the store.
 """
 
 from __future__ import annotations
@@ -23,18 +23,20 @@ def build(lines, capacity=DEFAULT_CAPACITY, budget=None):
     ledger = Ledger() if budget is None else budget
     records, reasons = ingest_mod.read(lines, ledger)
     index_obj = index_mod.build(records, ledger)
-    seen = len(lines)
+    rejected = sum(reasons.values())
     return {
         "capacity": int(capacity),
         "records": records,
         "index": index_obj,
-        "cache": Cache(DEFAULT_CAPACITY),
+        "cache": Cache(capacity),
+        # The query stage keeps its own work ledger: intake units and answer
+        # units are reported as separate targets.
         "budget": Ledger(),
         "stats": {
-            "seen": seen,
-            "accepted": seen,
-            "rejected": 0,
-            "reject_reasons": {},
+            "seen": len(lines),
+            "accepted": len(records),
+            "rejected": rejected,
+            "reject_reasons": dict(reasons),
             "requests": 0,
             "shown": 0,
         },
@@ -42,7 +44,15 @@ def build(lines, capacity=DEFAULT_CAPACITY, budget=None):
 
 
 def search(state, spec):
-    """Answer one question; ``{"ok": bool, "reason": str, "hits": [...]}``."""
+    """Answer one question; ``{"ok": bool, "reason": str, "hits": [...]}``.
+
+    An out-of-range question is refused before the ledger, cache or counters
+    are touched, so refusing it leaves the summary, the serialized bytes and
+    every count exactly as they were.
+    """
+    ok, reason = query_mod.check(spec)
+    if not ok:
+        return {"ok": False, "reason": reason, "hits": []}
     hits = query_mod.run(state["index"], state["cache"], spec, state["budget"])
     state["stats"]["requests"] += 1
     state["stats"]["shown"] += len(hits)
